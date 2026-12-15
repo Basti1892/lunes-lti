@@ -155,24 +155,38 @@ def _start_deep_linking(message_launch, launch_data):
         deployment_id=launch_data[lti.DEPLOYMENT_ID_CLAIM],
         return_url=return_url,
         data=settings.get("data"),
+        accept_multiple=settings.get("accept_multiple") in (True, "true"),
     )
-    return _picker(deep_linking.issue(_state().token_secret, context), job_id=None, unit_id=None)
+    return _picker(deep_linking.issue(_state().token_secret, context), job_id=None)
 
 
 @bp.post("/deep-link")
 def deep_link():
-    """Steps of the vocabulary set picker: profession, then set. The chosen set goes back to the LMS."""
+    """Steps of the vocabulary set picker: profession, then sets (with a preview of their words). The chosen sets go
+    back to the LMS.
+    """
     token = request.form.get("token", "")
     try:
         deep_linking.verify(_state().token_secret, token)
     except jwt.InvalidTokenError:
         return _error("Die Auswahl ist abgelaufen. Bitte öffne die Auswahl in der Lernplattform erneut.")
+    unit_ids = [unit_id for value in request.form.getlist("unit_id") if (unit_id := _positive_int(value)) is not None]
     return _picker(
-        token, job_id=_positive_int(request.form.get("job_id")), unit_id=_positive_int(request.form.get("unit_id"))
+        token,
+        job_id=_positive_int(request.form.get("job_id")),
+        unit_ids=unit_ids,
+        preview_id=_positive_int(request.form.get("preview")),
+        submitted="choose" in request.form,
     )
 
 
-def _picker(token: str, job_id: int | None, unit_id: int | None):
+def _picker(
+    token: str,
+    job_id: int | None,
+    unit_ids: list[int] | None = None,
+    preview_id: int | None = None,
+    submitted: bool = False,
+):
     state = _state()
     if state.config.cms_url is None:
         logger.warning("Deep Linking needs cms_url in the configuration")
@@ -185,14 +199,38 @@ def _picker(token: str, job_id: int | None, unit_id: int | None):
         logger.warning("Vocabulary sets could not be loaded: %s", error)
         return _error("Die Vokabelsets konnten gerade nicht geladen werden. Bitte versuche es später noch einmal.", 502)
 
-    unit = next((unit for unit in units if unit.id == unit_id), None)
-    if job is None or unit is None:
-        return render_template("picker.html", token=token, jobs=jobs, job=job, units=units)
-
     context = deep_linking.verify(state.token_secret, token)
-    resource = deep_linking.resource_link(state.config.launch_url, job.id, unit.id, unit.title)
-    response_jwt = deep_linking.response_jwt(state.tool_conf, state.public_key, context, [resource])
-    return render_template("deep_link_response.html", return_url=context.return_url, jwt=response_jwt, unit=unit)
+    # Only sets of the chosen profession count, in the order of the CMS
+    chosen = [unit for unit in units if unit.id in (unit_ids or [])]
+    if not context.accept_multiple:
+        chosen = chosen[:1]
+    page = {
+        "token": token,
+        "jobs": jobs,
+        "job": job,
+        "units": units,
+        "multiple": context.accept_multiple,
+        "chosen_ids": {unit.id for unit in chosen},
+    }
+    if job is None:
+        return render_template("picker.html", **page)
+
+    preview = next((unit for unit in units if unit.id == preview_id), None)
+    if preview is not None:
+        try:
+            words = cms.list_words(state.config.cms_url, preview.id)
+        except cms.CmsError as error:
+            logger.warning("Words of a vocabulary set could not be loaded: %s", error)
+            words = None
+        return render_template("picker.html", preview=preview, words=words, **page)
+    if not chosen:
+        message = "Bitte wähle mindestens ein Vokabelset aus." if submitted else None
+        return render_template("picker.html", message=message, **page)
+
+    resources = [deep_linking.resource_link(state.config.launch_url, job.id, unit.id, unit.title) for unit in chosen]
+    response_jwt = deep_linking.response_jwt(state.tool_conf, state.public_key, context, resources)
+    titles = [deep_linking.title_for(unit.title) for unit in chosen]
+    return render_template("deep_link_response.html", return_url=context.return_url, jwt=response_jwt, titles=titles)
 
 
 @bp.get("/session")

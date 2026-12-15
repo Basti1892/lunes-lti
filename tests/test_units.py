@@ -1,5 +1,6 @@
 """Tests without key generation."""
 
+import dataclasses
 import json
 import re
 import time
@@ -393,6 +394,8 @@ CONTEXT = deep_linking.Context(
 )
 JOBS = [cms.Job(3, "Bäcker:in"), cms.Job(5, "Pflege")]
 UNITS = {3: [cms.Unit(7, "Organe", 6), cms.Unit(8, "Backformen", 1)], 5: []}
+WORDS = {7: [cms.Word("Herz", "das"), cms.Word("Lunge", "die"), cms.Word("Blut", "")], 8: []}
+MULTIPLE = dataclasses.replace(CONTEXT, accept_multiple=True)
 
 
 def test_picker_token_round_trip_and_separation_from_session_tokens():
@@ -410,9 +413,10 @@ def test_resource_link_carries_the_set_and_a_line_item():
     resource = deep_linking.resource_link("http://localhost:8080/lti/launch", 3, 7, "Organe").to_dict()
     assert resource["type"] == "ltiResourceLink"
     assert resource["url"] == "http://localhost:8080/lti/launch"
-    assert resource["title"] == "Organe"
+    # The prefix lets teachers find the activity in the course and its column in the gradebook
+    assert resource["title"] == "Lunes: Organe"
     assert resource["custom"] == {"job_id": "3", "unit_id": "7"}
-    assert resource["lineItem"] == {"scoreMaximum": 100, "label": "Organe"}
+    assert resource["lineItem"] == {"scoreMaximum": 100, "label": "Lunes: Organe"}
 
 
 def test_cms_lists(monkeypatch):
@@ -429,6 +433,16 @@ def test_cms_lists(monkeypatch):
     assert cms.list_units("https://cms.example.org/api/v2", 3) == [cms.Unit(7, "Organe", 6)]
 
 
+def test_cms_lists_the_words_of_a_set(monkeypatch):
+    words = [
+        {"id": 1, "word": "Herz", "article": "das", "audio": "https://cms.example.org/a.mp3"},
+        {"id": 2, "word": "Blut", "article": "keiner"},
+        {"id": 3, "word": "Lungen", "article": "die (Plural)"},
+    ]
+    monkeypatch.setattr(cms, "_get", lambda url, timeout=cms.TIMEOUT: {CMS_URL + "/units/7/words": words}[url])
+    assert [word.label for word in cms.list_words(CMS_URL, 7)] == ["das Herz", "Blut", "die Lungen"]
+
+
 def test_cms_rejects_unexpected_answers(monkeypatch):
     with pytest.raises(cms.CmsError):
         cms._get("file:///etc/passwd")
@@ -443,14 +457,26 @@ def picker_app(tmp_path, monkeypatch):
     monkeypatch.setattr(keys, "ensure_token_secret", lambda data_dir: SECRET)
     monkeypatch.setattr(cms, "list_jobs", lambda cms_url: JOBS)
     monkeypatch.setattr(cms, "list_units", lambda cms_url, job_id: UNITS[job_id])
+    monkeypatch.setattr(cms, "list_words", lambda cms_url, unit_id: WORDS[unit_id])
     monkeypatch.setattr(deep_linking, "response_jwt", lambda tool_conf, public_key, context, resources: "signed-jwt")
     return create_app(
         Config(base_url="http://localhost:8080", data_dir=tmp_path / "data", cms_url="https://cms.example.org/api/v2")
     )
 
 
-def _pick(app, **form):
-    return app.test_client().post("/lti/deep-link", data={"token": deep_linking.issue(SECRET, CONTEXT)} | form)
+def _pick(app, context=CONTEXT, **form):
+    return app.test_client().post("/lti/deep-link", data={"token": deep_linking.issue(SECRET, context)} | form)
+
+
+def _capture_resources(monkeypatch) -> list:
+    sent = []
+
+    def response_jwt(tool_conf, public_key, context, resources):
+        sent.extend(resource.to_dict() for resource in resources)
+        return "signed-jwt"
+
+    monkeypatch.setattr(deep_linking, "response_jwt", response_jwt)
+    return sent
 
 
 def test_picker_lists_jobs_then_units(picker_app):
@@ -482,6 +508,61 @@ def test_picker_sends_the_chosen_set_back_to_the_lms(picker_app, monkeypatch):
     assert sent["context"] == CONTEXT
     assert sent["resources"][0]["custom"] == {"job_id": "3", "unit_id": "7"}
     assert sent["resources"][0]["url"] == "http://localhost:8080/lti/launch"
+    assert "„Lunes: Organe“" in page
+
+
+def test_picker_offers_radio_buttons_unless_the_lms_accepts_several_sets(picker_app):
+    page = _pick(picker_app, job_id="3").get_data(as_text=True)
+    assert 'type="radio"' in page and 'type="checkbox"' not in page
+
+    page = _pick(picker_app, context=MULTIPLE, job_id="3").get_data(as_text=True)
+    assert 'type="checkbox"' in page and 'type="radio"' not in page
+    assert "eigene Aktivität" in page
+
+
+def test_picker_sends_one_resource_link_per_chosen_set(picker_app, monkeypatch):
+    sent = _capture_resources(monkeypatch)
+    page = _pick(picker_app, context=MULTIPLE, job_id="3", unit_id=["8", "7"], choose="1").get_data(as_text=True)
+
+    # In the order of the CMS, each with its own line item
+    assert [item["title"] for item in sent] == ["Lunes: Organe", "Lunes: Backformen"]
+    assert [item["custom"]["unit_id"] for item in sent] == ["7", "8"]
+    assert all(item["lineItem"]["scoreMaximum"] == 100 for item in sent)
+    assert "„Lunes: Organe“" in page and "„Lunes: Backformen“" in page
+
+
+def test_picker_sends_a_single_set_if_the_lms_accepts_only_one(picker_app, monkeypatch):
+    sent = _capture_resources(monkeypatch)
+    _pick(picker_app, job_id="3", unit_id=["7", "8"], choose="1")
+    assert [item["custom"]["unit_id"] for item in sent] == ["7"]
+
+
+def test_picker_asks_for_a_set_if_none_was_chosen(picker_app, monkeypatch):
+    sent = _capture_resources(monkeypatch)
+    page = _pick(picker_app, context=MULTIPLE, job_id="3", choose="1").get_data(as_text=True)
+    assert "mindestens ein Vokabelset" in page
+    assert sent == []
+
+
+def test_picker_previews_the_words_of_a_set_and_keeps_the_selection(picker_app, monkeypatch):
+    sent = _capture_resources(monkeypatch)
+    page = _pick(picker_app, context=MULTIPLE, job_id="3", unit_id="8", preview="7").get_data(as_text=True)
+
+    assert sent == []
+    assert 'id="words-7"' in page
+    assert "<li>das Herz</li>" in page and "<li>die Lunge</li>" in page and "<li>Blut</li>" in page
+    assert re.search(r'value="8"\s+checked', page)
+    assert not re.search(r'value="7"\s+checked', page)
+
+
+def test_picker_preview_survives_a_cms_error(picker_app, monkeypatch):
+    def fail(cms_url, unit_id):
+        raise cms.CmsError("down")
+
+    monkeypatch.setattr(cms, "list_words", fail)
+    response = _pick(picker_app, job_id="3", preview="7")
+    assert response.status_code == 200
+    assert "konnten gerade nicht geladen werden" in response.get_data(as_text=True)
 
 
 def test_picker_ignores_a_set_of_another_job(picker_app):

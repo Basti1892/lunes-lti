@@ -1,7 +1,10 @@
 {% extends "base.html" %}
 {% block content %}
-<h2>Vokabelset auswählen</h2>
-<p>Die Lernenden üben in der Aktivität nur dieses Set. Lunes überträgt das Ergebnis der Übung in die Bewertungen.</p>
+<h2>{{ "Vokabelsets auswählen" if multiple else "Vokabelset auswählen" }}</h2>
+<p>
+  {% if multiple %}Für jedes gewählte Set legt die Lernplattform eine eigene Aktivität an.{% else %}Die Lernenden üben in
+  der Aktivität nur dieses Set.{% endif %} Lunes überträgt das Ergebnis der Übung in die Bewertungen.
+</p>
 
 <form method="post" action="deep-link">
   <input type="hidden" name="token" value="{{ token }}" />
@@ -19,19 +22,38 @@
 <form method="post" action="deep-link">
   <input type="hidden" name="token" value="{{ token }}" />
   <input type="hidden" name="job_id" value="{{ job.id }}" />
+  {# The first submit button is the one Enter triggers: choosing, not a preview #}
+  {% if units %}<button type="submit" name="choose" value="1" class="default" tabindex="-1" aria-hidden="true">Auswählen</button>{% endif %}
+  {% if message %}<p class="message" role="alert">{{ message }}</p>{% endif %}
   <fieldset>
     <legend>Vokabelsets für {{ job.name }}</legend>
     {% for unit in units %}
     <div class="unit">
-      <input type="radio" id="unit-{{ unit.id }}" name="unit_id" value="{{ unit.id }}" required />
+      <input type="{{ 'checkbox' if multiple else 'radio' }}" id="unit-{{ unit.id }}" name="unit_id" value="{{ unit.id }}"
+        {% if unit.id in chosen_ids %}checked{% endif %} {% if not multiple %}required{% endif %} />
       <label for="unit-{{ unit.id }}">{{ unit.title }}</label>
       <span class="words">{{ unit.number_words }} {{ "Wort" if unit.number_words == 1 else "Wörter" }}</span>
+      <button type="submit" name="preview" value="{{ unit.id }}" formnovalidate class="preview"
+        aria-label="Wörter von {{ unit.title }} ansehen">Wörter ansehen</button>
     </div>
+    {% if preview is defined and preview.id == unit.id %}
+    <div class="word-list" id="words-{{ unit.id }}">
+      {% if words is none %}
+      <p>Die Wörter konnten gerade nicht geladen werden.</p>
+      {% elif words %}
+      <ul>
+        {% for word in words %}<li>{{ word.label }}</li>{% endfor %}
+      </ul>
+      {% else %}
+      <p>Dieses Set enthält noch keine Wörter.</p>
+      {% endif %}
+    </div>
+    {% endif %}
     {% else %}
     <p>Für diesen Beruf gibt es noch keine Vokabelsets.</p>
     {% endfor %}
   </fieldset>
-  {% if units %}<button type="submit">Auswählen</button>{% endif %}
+  {% if units %}<button type="submit" name="choose" value="1" class="primary">Auswählen</button>{% endif %}
 </form>
 {% endif %}
 {% endblock %}

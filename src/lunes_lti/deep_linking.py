@@ -1,8 +1,11 @@
 """Deep Linking: the teacher picks a vocabulary set in the LMS (ADR 0017 in lunes-app).
 
 The LMS sends an ``LtiDeepLinkingRequest`` to the launch URL. lunes-lti shows a picker and answers with a signed
-``LtiDeepLinkingResponse`` that contains one LTI resource link: the launch URL with the job and unit as custom
-parameters (the ones a launch reads) and a line item, so the LMS sets up the grade item.
+``LtiDeepLinkingResponse`` with one LTI resource link per chosen set: the launch URL with the job and unit as custom
+parameters (the ones a launch reads) and a line item, so the LMS sets up the grade item. If the request allows several
+items (``accept_multiple``, Moodle's activity form does), the teacher can choose several sets; Moodle then creates one
+activity with its own grade item per set. Titles start with "Lunes: " so teachers find the activities in the course and
+in the gradebook (ADR 0017).
 
 Between the request and the answer, the picker keeps its state in a short-lived token signed with the token secret
 (issuer, client, deployment, return URL and the opaque ``data`` of the LMS; nothing about the teacher). It needs no
@@ -26,6 +29,8 @@ RESOURCE_LINK_TYPE = "ltiResourceLink"
 AUDIENCE = "lunes-lti-deep-linking"
 # Time the teacher has to pick a set, in seconds
 PICKER_LIFETIME = 60 * 60
+# Prefix of activity and grade item titles
+TITLE_PREFIX = "Lunes: "
 # Moodle scales the score (words correct on the first try out of all words) to the maximum grade
 SCORE_MAXIMUM = 100
 
@@ -38,6 +43,8 @@ class Context:
     return_url: str
     # Opaque value of the LMS, sent back unchanged
     data: t.Any = None
+    # Whether the LMS accepts several content items in one response
+    accept_multiple: bool = False
 
 
 def issue(secret: bytes, context: Context, lifetime: int = PICKER_LIFETIME) -> str:
@@ -62,7 +69,12 @@ def verify(secret: bytes, token: str) -> Context:
     return Context(**claims["ctx"])
 
 
-def resource_link(launch_url: str, job_id: int, unit_id: int, title: str) -> DeepLinkResource:
+def title_for(unit_title: str) -> str:
+    return TITLE_PREFIX + unit_title
+
+
+def resource_link(launch_url: str, job_id: int, unit_id: int, unit_title: str) -> DeepLinkResource:
+    title = title_for(unit_title)
     line_item = LineItem().set_score_maximum(SCORE_MAXIMUM).set_label(title)
     return (
         DeepLinkResource()

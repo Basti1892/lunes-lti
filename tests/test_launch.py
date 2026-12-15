@@ -308,7 +308,7 @@ def test_result_is_sent_to_the_gradebook_with_ags(app, platform_key, monkeypatch
 DEEP_LINK_RETURN_URL = f"{ISSUER}/mod/lti/contentitem_return.php"
 
 
-def deep_link_token(platform_key, nonce):
+def deep_link_token(platform_key, nonce, accept_multiple=False):
     now = int(time.time())
     claims = {
         "iss": ISSUER,
@@ -327,7 +327,7 @@ def deep_link_token(platform_key, nonce):
             "deep_link_return_url": DEEP_LINK_RETURN_URL,
             "accept_types": ["ltiResourceLink"],
             "accept_presentation_document_targets": ["iframe", "window"],
-            "accept_multiple": False,
+            "accept_multiple": accept_multiple,
             "data": "opaque-lms-data",
         },
     }
@@ -370,5 +370,34 @@ def test_deep_linking_returns_the_chosen_set_signed_to_the_lms(app, platform_key
     assert item["type"] == "ltiResourceLink"
     assert item["url"] == f"{TOOL_URL}/lti/launch"
     assert item["custom"] == {"job_id": "3", "unit_id": "7"}
+    assert item["title"] == "Lunes: Organe"
     assert item["lineItem"]["scoreMaximum"] == 100
     assert b"Grace Hopper" not in state.config.database_path.read_bytes()
+
+
+def test_deep_linking_returns_several_sets_if_the_lms_accepts_them(app, platform_key, monkeypatch):
+    from lunes_lti import cms
+
+    monkeypatch.setattr(cms, "list_jobs", lambda cms_url: [cms.Job(3, "Bäcker:in")])
+    monkeypatch.setattr(cms, "list_units", lambda cms_url, job_id: [cms.Unit(7, "Organe", 6), cms.Unit(8, "Herz", 4)])
+
+    client = app.test_client()
+    query = parse_qs(urlparse(login(client).location).query)
+    picker = client.post(
+        "/lti/launch",
+        data={"id_token": deep_link_token(platform_key, query["nonce"][0], accept_multiple=True),
+              "state": query["state"][0]},
+        base_url=HTTPS,
+    )
+    picker_token = picker.get_data(as_text=True).split('name="token" value="')[1].split('"')[0]
+    page = client.post(
+        "/lti/deep-link", data={"token": picker_token, "job_id": "3", "unit_id": ["7", "8"], "choose": "1"}
+    ).get_data(as_text=True)
+
+    response_jwt = page.split('name="JWT" value="')[1].split('"')[0]
+    jwk = client.get("/lti/jwks").get_json()["keys"][0]
+    claims = jwt.decode(response_jwt, JWK(**jwk).export_to_pem(), algorithms=["RS256"], audience=ISSUER)
+    items = claims["https://purl.imsglobal.org/spec/lti-dl/claim/content_items"]
+    assert [item["title"] for item in items] == ["Lunes: Organe", "Lunes: Herz"]
+    assert [item["custom"]["unit_id"] for item in items] == ["7", "8"]
+    assert [item["lineItem"]["label"] for item in items] == ["Lunes: Organe", "Lunes: Herz"]

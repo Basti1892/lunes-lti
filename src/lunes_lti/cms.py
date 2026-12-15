@@ -35,6 +35,21 @@ class Unit:
     number_words: int
 
 
+@dataclass(frozen=True)
+class Word:
+    word: str
+    # "der", "die" or "das"; empty if the word has no article
+    article: str
+
+    @property
+    def label(self) -> str:
+        return f"{self.article} {self.word}" if self.article else self.word
+
+
+# Articles as the CMS sends them; "keiner" means no article
+_ARTICLES = {"der": "der", "die": "die", "das": "das", "die (Plural)": "die"}
+
+
 def _get(url: str, timeout: float = TIMEOUT) -> t.Any:
     if urlparse(url).scheme not in ("http", "https"):
         raise CmsError(f"Not an HTTP URL: {url}")
@@ -77,3 +92,11 @@ def find_unit(cms_url: str, job_id: int, unit_id: int, timeout: float = TIMEOUT)
     except NotFound:
         return None
     return next((unit for unit in units if unit.id == unit_id), None)
+
+
+def list_words(cms_url: str, unit_id: int, timeout: float = TIMEOUT) -> list[Word]:
+    """Words of a vocabulary set, for the preview in the picker (no images or audio)."""
+    return [
+        Word(str(item.get("word", "")), _ARTICLES.get(str(item.get("article")), ""))
+        for item in _items(_get(f"{cms_url}/units/{unit_id}/words", timeout))
+    ]

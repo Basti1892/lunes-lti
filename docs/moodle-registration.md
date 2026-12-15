@@ -83,9 +83,11 @@ Restart the service after changing the file.
 ## 3. Add an activity
 
 In a course: Add an activity or resource → **Lunes** (or External tool → Preconfigured tool: Lunes) → **Select
-content**. Lunes opens a picker: choose the profession, then the vocabulary set, then **Auswählen**. Moodle fills in the
-activity name and the custom parameters (`job_id`, `unit_id`) and creates the grade item (type "Point", maximum 100).
-Save the activity.
+content**. Lunes opens a picker: choose the profession, then one or more vocabulary sets (**Wörter ansehen** lists the
+words of a set), then **Auswählen**. For one set, Moodle fills in the activity name ("Lunes: " and the title of the
+set) and the custom parameters (`job_id`, `unit_id`) and creates the grade item (type "Point", maximum 100); save the
+activity. For several sets, Moodle lists them instead of the form and creates one activity with its own grade item per
+set on **Save and return to course**, all in the same section (ADR 0024).
 
 The picker reads the professions and sets from the CMS in `cms_url` (`config.toml`). It must be the CMS the web app
 uses, because the IDs differ between the CMS instances: the test CMS for the development server (`yarn web`).
