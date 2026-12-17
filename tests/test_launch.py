@@ -24,6 +24,10 @@ TOOL_URL = "https://tool.example.org"
 HTTPS = "https://localhost"
 
 
+# The real check of the CMS, before the app fixture replaces it (FR-15 test)
+REAL_FIND_UNIT = cms.find_unit
+
+
 @pytest.fixture(scope="module")
 def platform_key():
     return JWK.generate(kty="RSA", size=2048, kid="platform-key")
@@ -401,3 +405,63 @@ def test_deep_linking_returns_several_sets_if_the_lms_accepts_them(app, platform
     assert [item["title"] for item in items] == ["Lunes: Organe", "Lunes: Herz"]
     assert [item["custom"]["unit_id"] for item in items] == ["7", "8"]
     assert [item["lineItem"]["label"] for item in items] == ["Lunes: Organe", "Lunes: Herz"]
+
+
+def test_content_change_does_not_change_a_reported_score(app, platform_key, monkeypatch):
+    """FR-15 (TC-22 without the real CMS): after a score was sent, a word is added to and then removed from the set in
+    the CMS, and the learner launches the activity again without finishing the exercise. No further score may reach the
+    LMS, and the one sent stays as it was."""
+    # The CMS as seen through its HTTP API; the launch check (FR-07) really reads it
+    monkeypatch.setattr(cms, "find_unit", REAL_FIND_UNIT)
+    words = ["Herz", "Lunge", "Leber", "Niere", "Magen", "Darm", "Milz", "Haut"]
+    monkeypatch.setattr(
+        cms,
+        "_get",
+        lambda url, timeout=cms.TIMEOUT: {
+            "https://cms.example.org/api/v2/jobs/3/units": [{"id": 7, "title": "Organe", "number_words": len(words)}],
+            "https://cms.example.org/api/v2/units/7/words": [{"id": i, "word": w} for i, w in enumerate(words)],
+        }[url],
+    )
+    requests_sent = []
+
+    def post(session, url, data=None, headers=None):
+        requests_sent.append({"url": url, "data": data})
+        return FakeResponse({"access_token": "platform-access-token"}) if url == f"{ISSUER}/token" else FakeResponse()
+
+    monkeypatch.setattr("requests.Session.post", post)
+    client = app.test_client()
+
+    def launch():
+        query = parse_qs(urlparse(login(client).location).query)
+        redirect = client.post(
+            "/lti/launch",
+            data={"id_token": id_token(platform_key, query["nonce"][0]), "state": query["state"][0]},
+            base_url=HTTPS,
+        )
+        assert redirect.status_code == 302
+        token = redirect.location.split("#lti_token=")[1]
+        # What the app does when it opens the set after a launch
+        assert client.get("/lti/session", headers={"Authorization": f"Bearer {token}"}).status_code == 200
+        return token
+
+    token = launch()
+    response = client.post(
+        "/lti/results", json={"correct": 6, "total": 8}, headers={"Authorization": f"Bearer {token}"}
+    )
+    assert response.status_code == 204
+    scores = [request for request in requests_sent if "/scores" in request["url"]]
+    assert len(scores) == 1
+    reported = json.loads(scores[0]["data"])
+
+    words.append("Galle")  # a word added in the CMS
+    assert cms.list_units("https://cms.example.org/api/v2", 3)[0].number_words == 9
+    launch()
+    words.remove("Herz")
+    words.remove("Galle")  # a word removed in the CMS: now 7 words
+    assert len(cms.list_words("https://cms.example.org/api/v2", 7)) == 7
+    launch()
+
+    scores = [request for request in requests_sent if "/scores" in request["url"]]
+    assert len(scores) == 1
+    assert json.loads(scores[0]["data"]) == reported
+    assert (reported["scoreGiven"], reported["scoreMaximum"]) == (6, 8)

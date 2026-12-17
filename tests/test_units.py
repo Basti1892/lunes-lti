@@ -226,6 +226,32 @@ def test_results_are_sent_to_the_gradebook(app_without_keys, monkeypatch):
     assert sent == [(launch, grades.ExerciseResult(correct=6, total=8))]
 
 
+def test_content_change_sends_no_score_without_a_new_result(tmp_path, monkeypatch):
+    """FR-15: a score is only sent for a result the app posts. Changing the set in the CMS afterwards, opening the
+    session again (as after a new launch) and looking at the words in the picker send nothing and change nothing."""
+    monkeypatch.setattr(keys, "ensure_key_pair", lambda data_dir: ("unused", "unused"))
+    monkeypatch.setattr(keys, "ensure_token_secret", lambda data_dir: SECRET)
+    app = create_app(Config(base_url="http://localhost:8080", data_dir=tmp_path / "data", cms_url=CMS_URL))
+    sent = []
+    monkeypatch.setattr(grades, "send_result", lambda conf, key, launch, result: sent.append((launch.id, result)))
+    words = [cms.Word("Herz", "das"), cms.Word("Lunge", "die")]
+    monkeypatch.setattr(cms, "list_jobs", lambda cms_url: JOBS)
+    monkeypatch.setattr(cms, "list_units", lambda cms_url, job_id: [cms.Unit(7, "Organe", len(words))])
+    monkeypatch.setattr(cms, "list_words", lambda cms_url, unit_id: list(words))
+    first = _create_launch(app, ags_endpoint=AGS_ENDPOINT)
+    assert _post_result(app, _token(app, first.id), {"correct": 1, "total": 2}).status_code == 204
+
+    for change in (lambda: words.append(cms.Word("Blut", "das")), lambda: words.pop(0)):
+        change()
+        again = _create_launch(app, ags_endpoint=AGS_ENDPOINT)
+        for launch in (first, again):
+            headers = {"Authorization": f"Bearer {_token(app, launch.id)}"}
+            assert app.test_client().get("/lti/session", headers=headers).status_code == 200
+        _pick(app, job_id="3", preview="7")
+
+    assert sent == [(first.id, grades.ExerciseResult(correct=1, total=2))]
+
+
 def test_results_carry_the_time_on_task(app_without_keys, monkeypatch):
     sent = []
     monkeypatch.setattr(grades, "send_result", lambda conf, key, launch, result: sent.append(result))
